@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#315b50">
+<title>かりた本</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#24332e;background:#f4f7f5}
+body{margin:0;padding:16px;max-width:760px;margin:auto}
+header{background:#315b50;color:white;padding:20px;border-radius:16px;margin-bottom:16px}
+h1{font-size:25px;margin:0 0 6px}h2{font-size:18px;margin:18px 0 10px}
+.card{background:white;border:1px solid #dce6e0;border-radius:14px;padding:14px;margin:12px 0}
+label{display:block;font-size:14px;margin:10px 0 5px}
+input,select,button{font:inherit}
+input,select,textarea{box-sizing:border-box;width:100%;padding:11px;border:1px solid #cbd8d0;border-radius:9px;background:white}textarea{min-height:150px;line-height:1.5;resize:vertical}
+button{border:0;border-radius:9px;padding:11px 14px;background:#315b50;color:white;margin:8px 6px 0 0}
+button.secondary{background:#e7efea;color:#24332e}button.danger{background:#a43d37}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.book{border-top:1px solid #e4ebe6;padding:12px 0}.book:first-child{border-top:0}
+.small{font-size:13px;color:#61736a}
+#preview{max-width:100%;max-height:240px;display:none;margin-top:10px;border-radius:8px}
+.notice{background:#fff7df;padding:10px;border-radius:9px;font-size:13px}
+</style>
+</head>
+<body>
+<header><h1>📚 かりた本</h1><div>図書館の貸出本を写真で登録・管理</div></header>
+<section class="card">
+<h2>貸出票から登録</h2>
+<p class="small">貸出票の写真を選択してください。文字読み取りは端末内で行い、写真を外部へ送信しません。</p>
+<label>貸出館</label><select id="library"></select>
+<label>貸出票の写真</label><input id="photo" type="file" accept="image/*" capture="environment">
+<img id="preview" alt="貸出票プレビュー">
+<button id="ocr">写真から文字を読み取る</button><div id="ocrstatus" class="small" aria-live="polite"></div>
+<div class="notice">読み取り前に写真を拡大・グレースケール化・コントラスト補正します。読み取り結果は誤認識することがあります。必ず確認・修正してください。複数冊の場合は、1行に1冊ずつタイトルを並べてください。不要な文字や日付は消してから登録してください。</div>
+<label>本のタイトル（1行に1冊）</label><textarea id="title" rows="6" placeholder="読み取ったタイトルがここに表示されます。
+1行目：1冊目
+2行目：2冊目"></textarea>
+<div class="row"><div><label>貸出日</label><input id="loanDate" type="date"></div><div><label>返却期限</label><input id="dueDate" type="date"></div></div>
+<button id="add">この本を登録</button>
+</section>
+<section class="card"><h2>貸出中の本</h2><div id="loans"></div></section>
+<section class="card"><h2>図書館名の設定</h2><p class="small">4館の名前を自由に変更できます。</p><div id="libraryNames"></div><button id="saveLibraries" class="secondary">図書館名を保存</button></section>
+<section class="card"><h2>返却・延長履歴</h2><div id="history"></div></section>
+<section class="card"><h2>バックアップ</h2><button id="backup" class="secondary">データを書き出す</button><label>バックアップファイルを読み込む</label><input type="file" id="restore" accept="application/json"><p class="small">データはこのブラウザー内に保存されます。機種変更やブラウザーのデータ消去に備え、定期的にバックアップしてください。</p></section>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),KEY='karitahon_v1';
+let data=JSON.parse(localStorage.getItem(KEY)||'null')||{libraries:['図書館1','図書館2','図書館3','図書館4'],loans:[],history:[]};
+function save(){localStorage.setItem(KEY,JSON.stringify(data));render()}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function render(){
+ $('library').innerHTML=data.libraries.map((x,i)=>`<option value="${i}">${esc(x)}</option>`).join('');
+ $('libraryNames').innerHTML=data.libraries.map((x,i)=>`<label>図書館 ${i+1}</label><input data-lib="${i}" value="${esc(x)}">`).join('');
+ $('loans').innerHTML=data.loans.length?data.loans.map(b=>`<div class="book"><b>${esc(b.title)}</b><div class="small">${esc(data.libraries[b.library]||'図書館')}・貸出 ${esc(b.loanDate||'未入力')}・期限 ${esc(b.dueDate||'未入力')}</div><button onclick="returned('${b.id}')">返却済みにする</button><button class="secondary" onclick="extendBook('${b.id}')">延長登録</button><button class="danger" onclick="removeBook('${b.id}')">削除</button></div>`).join(''):'<p class="small">貸出中の本はありません。</p>';
+ $('history').innerHTML=data.history.length?data.history.slice().reverse().map(h=>`<div class="book"><b>${esc(h.title)}</b><div class="small">${esc(h.event)}：${esc(h.date)} ${h.previousDue?`（旧期限 ${esc(h.previousDue)} → 新期限 ${esc(h.newDue)}）`:''}</div></div>`).join(''):'<p class="small">履歴はありません。</p>';
+}
+function returned(id){let i=data.loans.findIndex(x=>x.id===id);if(i<0)return;let b=data.loans.splice(i,1)[0];data.history.push({title:b.title,event:'返却',date:new Date().toISOString().slice(0,10)});save()}
+function removeBook(id){if(confirm('この本を削除しますか？')){data.loans=data.loans.filter(x=>x.id!==id);save()}}
+function extendBook(id){let b=data.loans.find(x=>x.id===id);if(!b)return;let d=prompt('延長手続きをした日を入力してください（YYYY-MM-DD）',new Date().toISOString().slice(0,10));if(!d)return;if(!/^\d{4}-\d{2}-\d{2}$/.test(d)){alert('YYYY-MM-DD形式で入力してください');return}let old=b.dueDate,dt=new Date(d+'T00:00:00');dt.setDate(dt.getDate()+14);let next=dt.toISOString().slice(0,10);data.history.push({title:b.title,event:'延長',date:d,previousDue:old,newDue:next});b.dueDate=next;save()}
+$('saveLibraries').onclick=()=>{document.querySelectorAll('[data-lib]').forEach(x=>data.libraries[+x.dataset.lib]=x.value.trim()||`図書館${+x.dataset.lib+1}`);save();alert('図書館名を保存しました')};
+$('photo').onchange=()=>{let f=$('photo').files[0];if(!f)return;$('preview').src=URL.createObjectURL(f);$('preview').style.display='block';$('ocrstatus').textContent='写真を選択しました。'};
+// OCR前処理：画像を拡大し、グレースケール化とコントラスト補正を行う
+async function prepareOcrImage(file){
+ const bitmap=await createImageBitmap(file);
+ const scale=Math.min(3,Math.max(2,2200/Math.max(bitmap.width,bitmap.height)));
+ const canvas=document.createElement('canvas');
+ canvas.width=Math.round(bitmap.width*scale);
+ canvas.height=Math.round(bitmap.height*scale);
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});
+ ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+ ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+ bitmap.close();
+ const img=ctx.getImageData(0,0,canvas.width,canvas.height);
+ const p=img.data, contrast=1.32, brightness=4;
+ for(let i=0;i<p.length;i+=4){
+   let y=0.299*p[i]+0.587*p[i+1]+0.114*p[i+2];
+   y=Math.max(0,Math.min(255,(y-128)*contrast+128+brightness));
+   p[i]=p[i+1]=p[i+2]=y;
+ }
+ ctx.putImageData(img,0,0);
+ return canvas;
+}
+$('ocr').onclick=async()=>{
+ let f=$('photo').files[0];
+ if(!f){alert('先に貸出票の写真を選んでください');return}
+ if(!window.Tesseract){$('ocrstatus').textContent='文字読み取り機能を読み込めません。通信状態を確認してください。';return}
+ let worker;
+ try{
+   $('ocrstatus').textContent='写真を読みやすく調整しています…';
+   const processed=await prepareOcrImage(f);
+   $('ocrstatus').textContent='日本語の文字を読み取り中です。少しお待ちください…';
+   worker=await Tesseract.createWorker('jpn+eng',1,{
+     logger:m=>{
+       if(m.status==='recognizing text')$('ocrstatus').textContent=`文字を読み取り中 ${Math.round((m.progress||0)*100)}%`;
+       else if(m.status==='loading language traineddata')$('ocrstatus').textContent='日本語の読み取り準備中です…';
+     }
+   });
+   await worker.setParameters({
+     tessedit_pageseg_mode:'6',
+     preserve_interword_spaces:'1',
+     user_defined_dpi:'300'
+   });
+   const r=await worker.recognize(processed);
+   const lines=r.data.text.split('\n').map(x=>x.trim()).filter(Boolean);
+   $('title').value=lines.join('\n');
+   const confidence=Math.round(r.data.confidence||0);
+   $('ocrstatus').textContent=`読み取り完了（参考精度 ${confidence}%）。文字の誤りや不要な行を確認・修正してください。`;
+ }catch(e){
+   $('ocrstatus').textContent='読み取りに失敗しました。通信状態を確認するか、写真を選び直してください。';
+ }finally{
+   if(worker)try{await worker.terminate()}catch(e){}
+ }
+};
+$('add').onclick=()=>{let titles=$('title').value.split('\n').map(x=>x.trim()).filter(Boolean);if(!titles.length){alert('本のタイトルを入力してください');return}titles.forEach((title,i)=>data.loans.push({id:(Date.now()+i).toString(),title,library:+$('library').value,loanDate:$('loanDate').value,dueDate:$('dueDate').value}));$('title').value='';save();alert(titles.length+'冊を登録しました')};
+$('backup').onclick=()=>{let blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='karitahon-backup.json';a.click();URL.revokeObjectURL(a.href)};
+$('restore').onchange=async()=>{let f=$('restore').files[0];if(!f)return;try{let d=JSON.parse(await f.text());if(!d.libraries||!d.loans||!d.history)throw Error();data=d;save();alert('バックアップを読み込みました')}catch(e){alert('バックアップファイルを読み込めませんでした')}};
+render();
+</script></body></html>
